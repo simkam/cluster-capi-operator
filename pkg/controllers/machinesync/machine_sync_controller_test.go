@@ -2692,9 +2692,9 @@ var _ = Describe("applySynchronizedConditionWithPatch", func() {
 		)
 	})
 
-	Context("when condition status is False", func() {
+	Context("when AWSCluster subnet enrichment fails", func() {
 		BeforeEach(func() {
-			err := reconciler.applySynchronizedConditionWithPatch(ctx, mapiMachine, corev1.ConditionFalse, "ErrorReason", "Error message", nil)
+			err := reconciler.applySynchronizedConditionWithPatch(ctx, mapiMachine, corev1.ConditionFalse, reasonFailedToEnsureAWSClusterSubnet, "ensuring AWSCluster subnet metadata: AWSCluster subnet conflicts with discovered metadata", nil)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -2704,8 +2704,8 @@ var _ = Describe("applySynchronizedConditionWithPatch", func() {
 					SatisfyAll(
 						HaveField("Type", Equal(consts.SynchronizedCondition)),
 						HaveField("Status", Equal(corev1.ConditionFalse)),
-						HaveField("Reason", Equal("ErrorReason")),
-						HaveField("Message", Equal("Error message")),
+						HaveField("Reason", Equal(reasonFailedToEnsureAWSClusterSubnet)),
+						HaveField("Message", Equal("ensuring AWSCluster subnet metadata: AWSCluster subnet conflicts with discovered metadata")),
 						HaveField("Severity", Equal(mapiv1beta1.ConditionSeverityError)),
 					))),
 			)

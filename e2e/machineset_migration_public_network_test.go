@@ -27,7 +27,7 @@ import (
 	capiframework "github.com/openshift/cluster-capi-operator/e2e/framework"
 	awsv1 "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 )
 
@@ -83,24 +83,18 @@ var _ = Describe("[sig-cluster-lifecycle][OCPFeatureGate:MachineAPIMigration] Ma
 					"AWSMachineTemplate should have PublicIP=true",
 				)
 
-				By("Checking AWSCluster has the public subnet in spec.network.subnets (informational, OCPBUGS-58071)")
-				awsCluster := &awsv1.AWSCluster{}
-				if err := cl.Get(ctx, client.ObjectKey{Namespace: capiframework.CAPINamespace, Name: clusterName}, awsCluster); err != nil {
-					GinkgoWriter.Printf("WARNING: could not get AWSCluster to check subnets: %v\n", err)
-				} else {
-					found := false
-
-					for _, s := range awsCluster.Spec.NetworkSpec.Subnets {
-						if s.ID == publicSubnetID {
-							found = true
-							break
-						}
-					}
-
-					if !found {
-						GinkgoWriter.Printf("WARNING: AWSCluster %q does not have public subnet %q in spec.network.subnets (OCPBUGS-58071)\n", clusterName, publicSubnetID)
-					}
-				}
+				By("Verifying AWSCluster is automatically enriched with the public subnet")
+				awsCluster := &awsv1.AWSCluster{ObjectMeta: metav1.ObjectMeta{
+					Name:      clusterName,
+					Namespace: capiframework.CAPINamespace,
+				}}
+				Eventually(komega.Object(awsCluster), capiframework.WaitShort, capiframework.RetryShort).Should(
+					HaveField("Spec.NetworkSpec.Subnets", ContainElement(SatisfyAll(
+						HaveField("ID", Equal(publicSubnetID)),
+						HaveField("AvailabilityZone", Equal(publicSubnetAZ)),
+						HaveField("IsPublic", BeTrue()),
+					))),
+				)
 
 				By("Switching MachineSet authority to ClusterAPI")
 				switchMachineSetTemplateAuthoritativeAPI(mapiMachineSet, mapiv1beta1.MachineAuthorityClusterAPI)

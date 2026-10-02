@@ -43,6 +43,7 @@ import (
 
 	"github.com/openshift/cluster-capi-operator/pkg/commoncmdoptions"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers"
+	"github.com/openshift/cluster-capi-operator/pkg/controllers/awsnetwork"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/machinemigration"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/machinesetmigration"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/machinesetsync"
@@ -115,7 +116,7 @@ func main() {
 
 	checkPlatformSupported(ctx, log, platform)
 
-	for name, controller := range getControllers(operatorConfig, platform, infra, infraTypes) {
+	for name, controller := range getControllers(operatorConfig, platform, infra, infraTypes, mgr.GetClient()) {
 		if err := controller.SetupWithManager(mgr); err != nil {
 			log.Error(err, "failed to set up reconciler with manager", "reconciler", name)
 			os.Exit(1)
@@ -164,23 +165,25 @@ type controller interface {
 	SetupWithManager(mgr ctrl.Manager) error
 }
 
-func getControllers(opts commoncmdoptions.OperatorConfig, platform configv1.PlatformType, infra *configv1.Infrastructure, infraTypes util.InfraTypes) map[string]controller {
+func getControllers(opts commoncmdoptions.OperatorConfig, platform configv1.PlatformType, infra *configv1.Infrastructure, infraTypes util.InfraTypes, kubeClient client.Client) map[string]controller {
 	return map[string]controller{
 		"machine sync": &machinesync.MachineSyncReconciler{
 			Infra:      infra,
 			Platform:   platform,
 			InfraTypes: infraTypes,
 
-			MAPINamespace: *opts.MAPINamespace,
-			CAPINamespace: *opts.CAPINamespace,
+			MAPINamespace:    *opts.MAPINamespace,
+			CAPINamespace:    *opts.CAPINamespace,
+			AWSClientFactory: awsnetwork.Factory{Client: kubeClient, Namespace: *opts.CAPINamespace},
 		},
 		"machineset sync": &machinesetsync.MachineSetSyncReconciler{
 			Platform:   platform,
 			Infra:      infra,
 			InfraTypes: infraTypes,
 
-			MAPINamespace: *opts.MAPINamespace,
-			CAPINamespace: *opts.CAPINamespace,
+			MAPINamespace:    *opts.MAPINamespace,
+			CAPINamespace:    *opts.CAPINamespace,
+			AWSClientFactory: awsnetwork.Factory{Client: kubeClient, Namespace: *opts.CAPINamespace},
 		},
 		"machine migration": &machinemigration.MachineMigrationReconciler{
 			Platform:   platform,

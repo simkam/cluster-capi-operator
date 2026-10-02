@@ -115,6 +115,13 @@ rules:
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
+  - awsclusters
+  verbs:
+  - update
+  - patch
+- apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
   - awsmachines
   - azuremachines
   - gcpmachines
@@ -162,6 +169,14 @@ rules:
   - patch
   - delete
   - deletecollection
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  resourceNames:
+  - machine-api-migration-aws-network-discovery
+  verbs:
+  - get
 - apiGroups:
   - ""
   resources:

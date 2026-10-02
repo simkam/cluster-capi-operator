@@ -26,6 +26,7 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers"
+	"github.com/openshift/cluster-capi-operator/pkg/controllers/awsnetwork"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/machinesync"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/synccommon"
 	"github.com/openshift/cluster-capi-operator/pkg/conversion/capi2mapi"
@@ -87,6 +88,7 @@ const (
 	reasonFailedToGetCAPIInfraResources          = "FailedToGetCAPIInfraResources"
 	reasonFailedToConvertCAPIMachineSetToMAPI    = "FailedToConvertCAPIMachineSetToMAPI"
 	reasonFailedToConvertMAPIMachineSetToCAPI    = "FailedToConvertMAPIMachineSetToCAPI"
+	reasonFailedToEnsureAWSClusterSubnet         = "FailedToEnsureAWSClusterSubnet"
 	reasonFailedToUpdateMAPIMachineSet           = "FailedToUpdateMAPIMachineSet"
 	reasonFailedToUpdateCAPIMachineSet           = "FailedToUpdateCAPIMachineSet"
 	reasonFailedToUpdateCAPIInfraMachineTemplate = "FailedToUpdateCAPIInfraMachineTemplate"
@@ -109,11 +111,12 @@ type MachineSetSyncReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 
-	Infra         *configv1.Infrastructure
-	Platform      configv1.PlatformType
-	InfraTypes    util.InfraTypes
-	CAPINamespace string
-	MAPINamespace string
+	Infra            *configv1.Infrastructure
+	Platform         configv1.PlatformType
+	InfraTypes       util.InfraTypes
+	CAPINamespace    string
+	MAPINamespace    string
+	AWSClientFactory awsnetwork.ClientFactory
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -147,6 +150,7 @@ func (r *MachineSetSyncReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	// Set up API helpers from the manager.
 	r.Client = mgr.GetClient()
+
 	r.Scheme = mgr.GetScheme()
 	r.Recorder = mgr.GetEventRecorderFor(controllerName)
 
@@ -338,6 +342,14 @@ func (r *MachineSetSyncReconciler) reconcileMAPIMachineSetToCAPIMachineSet(ctx c
 	for _, warning := range warns {
 		logger.Info("Warning during conversion", "warning", warning)
 		r.Recorder.Event(sourceMAPIMachineSet, corev1.EventTypeWarning, "ConversionWarning", warning)
+	}
+
+	if err := r.ensureAWSClusterSubnet(ctx, convertedCAPIMachineSet, convertedCAPIInfraMachineTemplate); err != nil {
+		if condErr := r.applySynchronizedConditionWithPatch(ctx, sourceMAPIMachineSet, corev1.ConditionFalse, reasonFailedToEnsureAWSClusterSubnet, err.Error(), nil); condErr != nil {
+			return ctrl.Result{}, utilerrors.NewAggregate([]error{err, condErr})
+		}
+
+		return ctrl.Result{}, err
 	}
 
 	restoreCAPIFields(existingCAPIMachineSet, convertedCAPIMachineSet, r.CAPINamespace, authoritativeAPI, clusterOwnerRefence)
@@ -708,6 +720,33 @@ func (r *MachineSetSyncReconciler) convertCAPIToMAPIMachineSet(capiMachineSet *c
 	default:
 		return nil, nil, fmt.Errorf("%w: %s", errPlatformNotSupported, r.Platform)
 	}
+}
+
+// ensureAWSClusterSubnet makes the selected MachineSet subnet available to CAPA without changing existing metadata.
+func (r *MachineSetSyncReconciler) ensureAWSClusterSubnet(ctx context.Context, capiMachineSet *clusterv1.MachineSet, infraMachineTemplate client.Object) error {
+	if r.Platform != configv1.AWSPlatformType {
+		return nil
+	}
+
+	template, ok := infraMachineTemplate.(*awsv1.AWSMachineTemplate)
+	if !ok {
+		return fmt.Errorf("%w, expected AWSMachineTemplate, got %T", errUnexpectedInfraMachineTemplateType, infraMachineTemplate)
+	}
+
+	awsCluster := &awsv1.AWSCluster{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.CAPINamespace, Name: capiMachineSet.Spec.ClusterName}, awsCluster); err != nil {
+		return fmt.Errorf("getting AWSCluster: %w", err)
+	}
+
+	if r.AWSClientFactory == nil {
+		return nil
+	}
+
+	if err := awsnetwork.EnsureSubnet(ctx, r.Client, r.AWSClientFactory, awsCluster.Spec.Region, capiMachineSet.Spec.Template.Spec.FailureDomain, template.Spec.Template.Spec, awsCluster); err != nil {
+		return fmt.Errorf("ensuring AWSCluster subnet metadata: %w", err)
+	}
+
+	return nil
 }
 
 // convertMAPIToCAPIMachineSet converts a MAPI MachineSet to a CAPI MachineSet, selecting the correct converter based on the platform.

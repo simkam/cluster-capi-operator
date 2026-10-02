@@ -30,6 +30,7 @@ import (
 	mapiv1beta1 "github.com/openshift/api/machine/v1beta1"
 	machinev1applyconfigs "github.com/openshift/client-go/machine/applyconfigurations/machine/v1beta1"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers"
+	"github.com/openshift/cluster-capi-operator/pkg/controllers/awsnetwork"
 	"github.com/openshift/cluster-capi-operator/pkg/controllers/synccommon"
 	"github.com/openshift/cluster-capi-operator/pkg/conversion/capi2mapi"
 	"github.com/openshift/cluster-capi-operator/pkg/conversion/mapi2capi"
@@ -61,6 +62,7 @@ const (
 	reasonCAPIMachineNotFound                 = "CAPIMachineNotFound"
 	reasonFailedToConvertCAPIMachineToMAPI    = "FailedToConvertCAPIMachineToMAPI"
 	reasonFailedToConvertMAPIMachineToCAPI    = "FailedToConvertMAPIMachineToCAPI"
+	reasonFailedToEnsureAWSClusterSubnet      = "FailedToEnsureAWSClusterSubnet"
 	reasonFailedToCreateCAPIInfraMachine      = "FailedToCreateCAPIInfraMachine"
 	reasonFailedToCreateCAPIMachine           = "FailedToCreateCAPIMachine"
 	reasonFailedToCreateMAPIMachine           = "FailedToCreateMAPIMachine"
@@ -138,11 +140,12 @@ type MachineSyncReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 
-	Infra         *configv1.Infrastructure
-	Platform      configv1.PlatformType
-	InfraTypes    util.InfraTypes
-	CAPINamespace string
-	MAPINamespace string
+	Infra            *configv1.Infrastructure
+	Platform         configv1.PlatformType
+	InfraTypes       util.InfraTypes
+	CAPINamespace    string
+	MAPINamespace    string
+	AWSClientFactory awsnetwork.ClientFactory
 }
 
 // SetupWithManager sets the MachineSyncReconciler controller up with the given manager.
@@ -176,6 +179,7 @@ func (r *MachineSyncReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	// Set up API helpers from the manager.
 	r.Client = mgr.GetClient()
+
 	r.Scheme = mgr.GetScheme()
 	r.Recorder = mgr.GetEventRecorderFor("machine-sync-controller")
 
@@ -509,6 +513,14 @@ func (r *MachineSyncReconciler) reconcileMAPIMachinetoCAPIMachine(ctx context.Co
 		r.Recorder.Event(sourceMAPIMachine, corev1.EventTypeWarning, "ConversionWarning", warning)
 	}
 
+	if err := r.ensureAWSClusterSubnet(ctx, convertedCAPIMachine, convertedCAPIInfraMachine); err != nil {
+		if condErr := r.applySynchronizedConditionWithPatch(ctx, sourceMAPIMachine, corev1.ConditionFalse, reasonFailedToEnsureAWSClusterSubnet, err.Error(), nil); condErr != nil {
+			return ctrl.Result{}, utilerrors.NewAggregate([]error{err, condErr})
+		}
+
+		return ctrl.Result{}, err
+	}
+
 	if existingCAPIMachine != nil {
 		convertedCAPIMachine.SetGeneration(existingCAPIMachine.GetGeneration())
 		convertedCAPIMachine.SetUID(existingCAPIMachine.GetUID())
@@ -608,6 +620,32 @@ func (r *MachineSyncReconciler) validateMAPIToCAPIPlatformSpecifics(ctx context.
 	default:
 		return nil
 	}
+}
+
+func (r *MachineSyncReconciler) ensureAWSClusterSubnet(ctx context.Context, capiMachine *clusterv1.Machine, infraMachine client.Object) error {
+	if r.Platform != configv1.AWSPlatformType {
+		return nil
+	}
+
+	awsMachine, ok := infraMachine.(*awsv1.AWSMachine)
+	if !ok {
+		return fmt.Errorf("%w, expected AWSMachine, got %T", errUnexpectedInfraMachineType, infraMachine)
+	}
+
+	awsCluster := &awsv1.AWSCluster{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.CAPINamespace, Name: capiMachine.Spec.ClusterName}, awsCluster); err != nil {
+		return fmt.Errorf("getting AWSCluster: %w", err)
+	}
+
+	if r.AWSClientFactory == nil {
+		return nil
+	}
+
+	if err := awsnetwork.EnsureSubnet(ctx, r.Client, r.AWSClientFactory, awsCluster.Spec.Region, capiMachine.Spec.FailureDomain, awsMachine.Spec, awsCluster); err != nil {
+		return fmt.Errorf("ensuring AWSCluster subnet metadata: %w", err)
+	}
+
+	return nil
 }
 
 // convertMAPIToCAPIMachine converts a MAPI Machine to a CAPI Machine, selecting the correct converter based on the platform.
